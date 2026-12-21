@@ -242,3 +242,64 @@ func (s *Sandbox) CopyFile(ctx context.Context, srcPath, hash string) (string, e
 	}
 	return destPath, nil
 }
+
+func (s *Sandbox) ExportFile(ctx context.Context, srcPath, dstPath string) error {
+	created, err := s.cli.ExecCreate(ctx, s.container, client.ExecCreateOptions{
+		Cmd:          []string{"bash", "-c", `cat -- "$1"`, "export", srcPath},
+		AttachStdout: true,
+		AttachStderr: true,
+		TTY:          false,
+	})
+	if err != nil {
+		return fmt.Errorf("create exec: %w", err)
+	}
+	attached, err := s.cli.ExecAttach(ctx, created.ID, client.ExecAttachOptions{TTY: false})
+	if err != nil {
+		return fmt.Errorf("attach exec: %w", err)
+	}
+	defer attached.Close()
+
+	out, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = out.Close()
+			_ = os.Remove(dstPath)
+		}
+	}()
+
+	var errBuf bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		_, err := stdcopy.StdCopy(out, &errBuf, attached.Reader)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("receive file: %w", err)
+		}
+	case <-ctx.Done():
+		attached.Close()
+		return ctx.Err()
+	}
+
+	bg, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	inspected, err := s.cli.ExecInspect(bg, created.ID, client.ExecInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("inspect exec: %w", err)
+	}
+	if inspected.ExitCode != 0 {
+		return fmt.Errorf("export file: exit code %d: %s", inspected.ExitCode, strings.TrimSpace(errBuf.String()))
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}

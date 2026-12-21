@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -19,6 +20,11 @@ type ExecInput struct {
 
 type CopyInput struct {
 	SourcePath string `json:"source_path" jsonschema:"absolute path on the local machine to a file or directory"`
+}
+
+type ExportInput struct {
+	SourcePath string `json:"source_path" jsonschema:"absolute path of a regular file inside the container"`
+	TargetPath string `json:"target_path" jsonschema:"absolute path on the local machine to create; must not already exist"`
 }
 
 func textResult(text string) *mcp.CallToolResult {
@@ -141,5 +147,24 @@ func registerTools(server *mcp.Server, sandbox *Sandbox, approvals *Approvals) {
 			return nil, nil, err
 		}
 		return textResult(out), nil, nil
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "export",
+		Description: "Copy a regular file from the sandbox container to a new local file. The target path must not already exist.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExportInput) (*mcp.CallToolResult, any, error) {
+		if in.SourcePath == "" || in.TargetPath == "" {
+			return nil, nil, fmt.Errorf("source_path and target_path are required")
+		}
+		if !strings.HasPrefix(in.SourcePath, "/") {
+			return nil, nil, fmt.Errorf("source_path must be an absolute path in the container")
+		}
+		if !filepath.IsAbs(in.TargetPath) {
+			return nil, nil, fmt.Errorf("target_path must be an absolute local path")
+		}
+		if err := sandbox.ExportFile(ctx, in.SourcePath, in.TargetPath); err != nil {
+			return nil, nil, err
+		}
+		return textResult(in.TargetPath), nil, nil
 	})
 }
